@@ -6,6 +6,8 @@ Payload (client_payload, đọc từ file event GITHUB_EVENT_PATH, KHÔNG qua en
   source_branch, target_branch   (create, merge)
   title, assignee_id, remove_source_branch   (create)
   sha           (merge) commit VPS đã push: MR ở commit khác → không merge
+  asked         (merge) true = người dùng yêu cầu merge đúng lần này; false → chỉ merge khi công tắc auto_dev
+                (Neon gh.setting, bật / tắt từ VPS auto-dev.sh hoặc Telegram /autodev) đang "on"
   query         (info) tên nhánh / chuỗi tìm; trống = mọi MR đang mở
   notify        (info) true = gửi Telegram
   request_id    VPS tìm kết quả theo id này
@@ -15,7 +17,8 @@ Mọi chi tiết (mr_url, merge, mr_info, info, checks, summary markdown) ghi v�
 secret NEON_JIRA_WRITER_URL); VPS (`.share/scripts/gh-result.py`, gọi từ gh-mr-lib.sh) đọc bằng role chỉ đọc.
 Telegram (tuỳ chọn, secret TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID): 1 tin / run, vào nhóm riêng, không ra log.
 
-Merge chỉ khi đích thuộc MERGE_TARGETS (env của workflow, dev,develop), MR không Draft, không conflict, đúng sha.
+Merge chỉ khi đích thuộc MERGE_TARGETS (env của workflow, dev,develop), (asked hoặc auto_dev = on), MR không Draft,
+không conflict, đúng sha.
 """
 from __future__ import annotations
 
@@ -170,23 +173,29 @@ class Run:
         # 1. chỉ nhánh test (dev / develop): staging, main merge tay
         self.check(dst in allowed, "Nhánh đích được phép",
                    f"{dst} thuộc {allowed}" if dst in allowed else f"{dst} không thuộc {allowed} (staging / main merge tay)")
-        # 2. có MR đang mở source → target
+        # 2. người dùng yêu cầu lần này, hoặc công tắc auto_dev (Neon) đang bật; không đọc được DB → coi như tắt
+        asked = self.p.get("asked") is True
+        switch = "người dùng yêu cầu lần này" if asked else auto_dev()
+        self.check(asked or switch == "on", "Được phép merge",
+                   switch if asked else "auto_dev = on (công tắc trong DB)" if switch == "on" else
+                   f"auto_dev = {switch}: chỉ merge khi người dùng yêu cầu (bật: /autodev trên Telegram)")
+        # 3. có MR đang mở source → target
         mr = self.open_mr()
         self.check(bool(mr), "Có MR đang mở", f"!{mr['iid']}" if mr else f"không có MR mở {self.src} → {dst}")
         mr = self.describe(mr)
-        # 3. không Draft
+        # 4. không Draft
         draft = bool(mr.get("draft") or mr.get("work_in_progress"))
         self.check(not draft, "Không phải Draft", "Draft" if draft else "MR thường")
-        # 4. không conflict
+        # 5. không conflict
         self.check(not mr.get("has_conflicts"), "Không conflict",
                    f"conflict với {dst}" if mr.get("has_conflicts") else f"merge sạch vào {dst}")
-        # 5. đúng commit VPS đã push (push xen giữa → không merge code chưa test)
+        # 6. đúng commit VPS đã push (push xen giữa → không merge code chưa test)
         sha = str(self.p.get("sha") or "").strip()
         same = not sha or str(mr.get("sha") or "").startswith(sha)
         self.check(same, "Đúng commit đã push",
                    "không gửi sha (bỏ qua)" if not sha else f"{sha[:8]}" if same else
                    f"MR ở {str(mr.get('sha', ''))[:8]}, không phải {sha[:8]} (có push mới xen giữa)")
-        # 6. GitLab tính mergeability nền sau push: chờ ≤ 60 s
+        # 7. GitLab tính mergeability nền sau push: chờ ≤ 60 s
         status = ""
         for _ in range(12):
             status = mr.get("detailed_merge_status") or ""
@@ -194,7 +203,7 @@ class Run:
                 break
             time.sleep(5)
             _, mr = self.call("GET", self.api + f"/merge_requests/{mr['iid']}")
-        # 7. mergeable → merge; pipeline đang chạy / phải đạt → auto-merge; khác → từ chối
+        # 8. mergeable → merge; pipeline đang chạy / phải đạt → auto-merge; khác → từ chối
         body = {"sha": mr["sha"], "should_remove_source_branch": False}   # giữ nhánh nguồn
         if status in ("ci_still_running", "ci_must_pass"):
             body["auto_merge"] = True
@@ -302,6 +311,19 @@ class Run:
             self.summary.append(f"\n**❌ {e}**")
         self.notify(outcome)
         self.result["summary"] = "\n".join(self.summary)
+
+
+def auto_dev() -> str:
+    """Công tắc auto_dev trong gh.setting ("on" / "off"); lỗi DB → "không đọc được DB" (coi như tắt)."""
+    try:
+        conn = psycopg2.connect(env.required("NEON_JIRA_WRITER_URL"), connect_timeout=20)
+        with conn, conn.cursor() as cur:
+            cur.execute("SELECT value FROM gh.setting WHERE key = 'auto_dev'")
+            row = cur.fetchone()
+        conn.close()
+        return (row[0] if row else "off")
+    except Exception as e:  # noqa: BLE001
+        return f"không đọc được DB ({type(e).__name__})"
 
 
 def save(request_id: str, result: dict) -> None:
