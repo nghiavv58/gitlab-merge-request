@@ -1,0 +1,53 @@
+# Repo GitHub PRIVATE (KHÔNG dùng repo public: log Actions ai cũng xem được). Nguồn: thư mục .share/github (README.md).
+# Chạy `uv run main.py jira-sync` (jira_sync.py).
+# Gọi từ VPS: `uv run main.py jira-db --action sync --urls "<url / key Jira …>"` (tests/python) gửi repository_dispatch
+# event_type jira_sync, client_payload {"urls": [...], "request_id": "..."}; chờ run xong, đọc dòng SYNC_JSON= trong log,
+# rồi tự pull markdown từ DB về tasks/<KEY>/jira-<KEY>.md.
+#
+# Secret (Settings → Secrets and variables → Actions → Secrets):
+#   JIRA_SERVER, JIRA_EMAIL, JIRA_API_TOKEN, NEON_JIRA_WRITER_URL (từ .share secrets/env/neon-jira.env)
+#
+# Không lộ nội dung: repo private; log + Job summary chỉ có key và mới / đổi / như cũ / lỗi (jira_sync.py không in
+# tiêu đề, mô tả, comment); token / URL DB là secret (GitHub tự che trong log); DB chỉ nhận kết nối TLS;
+# role jira_writer chỉ có quyền trên schema jira. Chỉ chạy bằng repository_dispatch (cần token của chủ repo).
+name: Jira sync
+run-name: "Jira sync ${{ github.event.client_payload.request_id }}"   # request_id là chữ cuối: VPS tìm run theo nó
+
+on:
+  repository_dispatch:
+    types: [jira_sync]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jira-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version-file: ".python-version"
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Jira → Neon
+        env:
+          JIRA_SERVER: ${{ secrets.JIRA_SERVER }}
+          JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+          NEON_JIRA_WRITER_URL: ${{ secrets.NEON_JIRA_WRITER_URL }}
+          JIRA_KEYS: ${{ join(github.event.client_payload.urls, ' ') }}
+        run: uv run --frozen main.py jira-sync

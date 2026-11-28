@@ -1,11 +1,12 @@
 [project]
-name = "python-xxxx"
+name = "hdc-github-actions"
 version = "0.1.0"
-description = "Add your description here"
+description = "GitHub Actions private: Jira → Neon (jira-sync), GitLab MR (gitlab-mr)"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
     "environs>=15.2.0",
+    "httpx>=0.28.1",
     "loguru>=0.7.3",
-    "pyfiglet>=1.0.4",
+    "psycopg2-binary>=2.9.10",
 ]
