@@ -1,7 +1,9 @@
 """Lấy issue Jira → ghi vào Postgres Neon (schema jira). `uv run main.py jira-sync` (.github/workflows/jira-sync.yml).
 
-Chạy bằng repository_dispatch jira_sync (VPS: `jira-db --action sync --urls …`): JIRA_KEYS = các URL / key gửi lên.
-In "SYNC_JSON={key: kết quả}" cho VPS đọc.
+Chạy bằng repository_dispatch jira_sync (VPS: `jira-db --action sync --urls …`): URL / key đọc từ file event
+(GITHUB_EVENT_PATH → client_payload.urls), KHÔNG qua env (GitHub in env của bước ra log). Repo có thể public nên
+log / Job summary CHỈ có số lượng (không key, không nội dung); kết quả từng key ghi vào jira.sync_run.detail
+(request_id = client_payload.request_id), VPS đọc từ DB.
 
 Env (secret / variable của repo GitHub, không in ra log):
   JIRA_SERVER            https://<site>.atlassian.net
@@ -11,8 +13,7 @@ Env (secret / variable của repo GitHub, không in ra log):
   JIRA_KEYS              (tuỳ chọn) key / URL Jira, cách nhau bởi dấu phẩy / khoảng trắng / xuống dòng
   JIRA_MAX               (tuỳ chọn) tối đa số issue mỗi lần (mặc định 200)
 
-Log và Job summary CHỈ có key, trạng thái đồng bộ (mới / đổi / như cũ / lỗi) và số lượng: không có tiêu đề,
-mô tả, comment. Nội dung chỉ nằm trong DB. Bảng do `jira-db --action init` (VPS) tạo; role writer không có DDL.
+Log và Job summary CHỈ có số lượng (mới / đổi / như cũ / lỗi): không key, không tiêu đề, mô tả, comment. Nội dung chỉ nằm trong DB. Bảng do `jira-db --action init` (VPS) tạo; role writer không có DDL.
 Markdown giống tasks/<KEY>/jira-<KEY>.md trước đây (temp/main_jira_folder.py): VPS đọc cột `markdown`.
 """
 from __future__ import annotations
@@ -143,15 +144,25 @@ def summary(lines: list[str]) -> None:
             fh.write("\n".join(lines) + "\n")
 
 
+def payload() -> dict:
+    path = os.environ.get("GITHUB_EVENT_PATH")
+    if not path:
+        return {}
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh).get("client_payload") or {}
+
+
 def main() -> int:
+    event = payload()
+    request_id = str(event.get("request_id") or "")
     server = env.required("JIRA_SERVER")
     jira = Jira(server, env.required("JIRA_EMAIL"), env.required("JIRA_API_TOKEN"))
     jql, limit = env.optional("JIRA_JQL"), int(env.optional("JIRA_MAX", "200"))
-    keys = keys_from(env.optional("JIRA_KEYS"))
+    keys = keys_from(" ".join(event.get("urls") or []) + " " + env.optional("JIRA_KEYS"))
     if jql:
         keys += [k for k in jira.search(jql, limit) if k not in keys]
     keys = keys[:limit]
-    logger.info(f"{len(keys)} issue: {', '.join(keys)}")
+    logger.info(f"{len(keys)} issue")
     started = datetime.now(timezone.utc)
 
     conn = psycopg2.connect(env.required("NEON_JIRA_WRITER_URL"), connect_timeout=20)
@@ -166,20 +177,18 @@ def main() -> int:
                 cur.execute(UPSERT, r)
             result[key] = "mới" if old is None else ("đổi" if old[0] != r["content_hash"] else "như cũ")
         except Exception as e:  # noqa: BLE001 - một issue lỗi không chặn issue khác
-            result[key] = f"lỗi: {type(e).__name__}: {str(e)[:120]}"
-        (logger.warning if result[key].startswith("lỗi") else logger.info)(f"{key}: {result[key]}")
+            result[key] = f"lỗi: {type(e).__name__}: {str(e)[:120]}"   # chỉ vào DB, không ra log
+            logger.warning(f"1 issue lỗi ({type(e).__name__})")
 
     failed = [k for k, v in result.items() if v.startswith("lỗi")]
     counts = {s: sum(1 for v in result.values() if v == s) for s in ("mới", "đổi", "như cũ")}
     with conn, conn.cursor() as cur:
-        cur.execute("INSERT INTO jira.sync_run (started_at, source, total, changed, failed, detail) "
-                    "VALUES (%s, %s, %s, %s, %s, %s)",
-                    (started, os.environ.get("GITHUB_EVENT_NAME", "manual"), len(keys),
+        cur.execute("INSERT INTO jira.sync_run (started_at, source, request_id, total, changed, failed, detail) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                    (started, os.environ.get("GITHUB_EVENT_NAME", "manual"), request_id or None, len(keys),
                      counts["mới"] + counts["đổi"], len(failed), Json(result)))
     conn.close()
     logger.info(json.dumps({"total": len(keys), **counts, "lỗi": len(failed)}, ensure_ascii=False))
-    print("SYNC_JSON=" + json.dumps(result, ensure_ascii=False), flush=True)   # VPS (jira-db --action sync) đọc dòng này
     summary(["### Jira → Neon", "", f"{len(keys)} issue: {counts['mới']} mới, {counts['đổi']} đổi, "
-             f"{counts['như cũ']} như cũ, {len(failed)} lỗi", "", "| Key | Kết quả |", "|---|---|",
-             *[f"| {k} | {v} |" for k, v in result.items()]])
+             f"{counts['như cũ']} như cũ, {len(failed)} lỗi"])
     return 1 if failed else 0

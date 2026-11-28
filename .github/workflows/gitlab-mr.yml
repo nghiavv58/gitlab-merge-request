@@ -5,7 +5,7 @@
 #   create: tạo MR source → target (đã có MR mở thì trả MR đó). MR vào main luôn là Draft.
 #   merge : merge MR đang mở source → target, CHỈ khi target thuộc MERGE_TARGETS (dev, develop), MR không Draft,
 #           không conflict, và đúng commit sha script gửi (nếu có). Pipeline đang chạy → bật auto-merge.
-#   info  : CHỈ ĐỌC. query (vd MRAG-1939, tên nhánh; trống = mọi MR đang mở): các nhánh khớp (commit cuối, ngày),
+#   info  : CHỈ ĐỌC. query (vd ABC-123, tên nhánh; trống = mọi MR đang mở): các nhánh khớp (commit cuối, ngày),
 #           nhánh đã merge vào đâu (MR merged), MR đang mở (Draft, merge status, conflict, link). In "INFO_JSON=…".
 # Mỗi run ghi vào Job summary (trang run → Summary) và log: thông tin MR (nguồn → đích, trạng thái, commit), danh sách
 # file thay đổi (+/− dòng) và, với merge, từng bước kiểm tra trước khi merge (✅ / ❌ + lý do). Script trên VPS in lại
