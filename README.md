@@ -25,8 +25,8 @@ từng key và nội dung chỉ nằm trong DB (VPS đọc). Không ghi tên sit
    | `JIRA_SERVER` | jira-sync | `https://<site>.atlassian.net` |
    | `JIRA_EMAIL` | jira-sync | email tài khoản Jira |
    | `JIRA_API_TOKEN` | jira-sync | id.atlassian.com → Security → API tokens |
-   | `NEON_JIRA_WRITER_URL` | jira-sync | `NEON_JIRA_WRITER_URL` trong `.share/secrets/env/neon-jira.env` |
-   | `GITLAB_TOKEN` | gitlab-mr | GitLab PAT scope `api` (nếu chuyển gitlab-mr sang repo này) |
+   | `NEON_JIRA_WRITER_URL` | jira-sync, gitlab-mr | `NEON_JIRA_WRITER_URL` trong `.share/secrets/env/neon-jira.env` |
+   | `GITLAB_TOKEN` | gitlab-mr | GitLab PAT scope `api` |
    | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | gitlab-mr | tuỳ chọn (tin báo MR) |
 3. Token cho VPS gửi dispatch: fine-grained, chỉ repo này, **Contents: Read and write**, **Actions: Read**.
    - jira-sync: `.share/secrets/env/github-jira.env` → `GITHUB_JIRA_REPO=<owner>/<repo>`, `GITHUB_JIRA_TOKEN=…`
@@ -51,6 +51,8 @@ uv sync && uv run main.py jira-sync
 - Log và Job summary chỉ có số lượng `mới` / `đổi` / `như cũ` / `lỗi`: không key, không tiêu đề, mô tả, comment.
   Kết quả từng key ghi vào `jira.sync_run` (DB), nội dung vào `jira.issue`. `env.py` không log giá trị biến.
 - URL gửi lên đọc từ file event (`GITHUB_EVENT_PATH`), không qua `env:` của bước (GitHub in `env:` ra log).
+- gitlab-mr: `run-name` chỉ có `request_id`; payload (project, nhánh, tiêu đề) đọc từ file event; log + Job summary chỉ có
+  `ok` / `lỗi`. Link MR, bước kiểm tra merge, commit, file, nhánh → `gh.result` (VPS đọc: `scripts/gh-result.py`).
 - Token / URL DB là secret (mã hoá, GitHub tự che trong log). Chỉ trigger `repository_dispatch` (cần token có quyền repo);
   không có `pull_request` (fork không lấy được secret). `permissions: contents: read`.
 - DB chỉ nhận TLS; role `jira_writer` chỉ SELECT / INSERT / UPDATE schema `jira` (không DELETE, không DDL).
@@ -58,7 +60,8 @@ uv sync && uv run main.py jira-sync
 ## File
 | File | Việc |
 |---|---|
-| `main.py` | điểm vào: `uv run main.py jira-sync` |
+| `main.py` | điểm vào: `uv run main.py jira-sync`, `uv run main.py gitlab-mr` |
+| `gitlab_mr.py` | GitLab API: create / merge (dev, develop) / info → ghi `gh.result` (theo `request_id`), Telegram 1 tin |
 | `jira_sync.py` | Jira REST (`/rest/api/2/issue`, comment, `/rest/api/3/search/jql` khi có `JIRA_JQL`) → upsert `jira.issue`, ghi `jira.sync_run` (kết quả từng key, theo `request_id`) |
 | `env.py` | đọc biến (secret trên Actions, `.env` khi chạy máy) |
 | `logs.py`, `paths.py` | log loguru ra `logs/` (không commit) |

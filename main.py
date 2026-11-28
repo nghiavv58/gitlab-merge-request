@@ -1,12 +1,13 @@
 """Điểm vào của repo: `uv run main.py <lệnh>`.
 
     uv run main.py jira-sync     # Jira → Neon (workflow .github/workflows/jira-sync.yml)
+    uv run main.py gitlab-mr     # tạo / merge / xem MR GitLab → kết quả vào Neon (gitlab-mr.yml)
 """
 import sys
 
 from loguru import logger
 
-COMMANDS = {"jira-sync": "jira_sync"}
+COMMANDS = {"jira-sync": "jira_sync", "gitlab-mr": "gitlab_mr"}
 
 
 def main() -> int:

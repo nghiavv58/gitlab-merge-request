@@ -1,23 +1,16 @@
-# Đặt file này vào repo GitHub nghiavv58/gitlab-merge-request: .github/workflows/gitlab-mr.yml
-# Secret cần có (Settings → Secrets and variables → Actions): GITLAB_TOKEN (GitLab PAT, scope "api").
-# Gọi bởi .share/scripts/mr-create.sh (action create) và mr-merge.sh (action merge), repository_dispatch event_type
-# gitlab_mr. In "MR_URL=<url>" (và "MERGE=<merged|auto_merge>") cho script đọc; tên run chứa request_id của lần gọi.
+# Workflow tạo / merge / xem MR GitLab: `uv run main.py gitlab-mr` (gitlab_mr.py). Nguồn: .share/github (README.md).
+# Gọi bởi .share/scripts/mr-create.sh (create), mr-merge.sh (merge), mr-info.sh (info): repository_dispatch gitlab_mr.
 #   create: tạo MR source → target (đã có MR mở thì trả MR đó). MR vào main luôn là Draft.
-#   merge : merge MR đang mở source → target, CHỈ khi target thuộc MERGE_TARGETS (dev, develop), MR không Draft,
-#           không conflict, và đúng commit sha script gửi (nếu có). Pipeline đang chạy → bật auto-merge.
-#   info  : CHỈ ĐỌC. query (vd ABC-123, tên nhánh; trống = mọi MR đang mở): các nhánh khớp (commit cuối, ngày),
-#           nhánh đã merge vào đâu (MR merged), MR đang mở (Draft, merge status, conflict, link). In "INFO_JSON=…".
-# Mỗi run ghi vào Job summary (trang run → Summary) và log: thông tin MR (nguồn → đích, trạng thái, commit), danh sách
-# file thay đổi (+/− dòng) và, với merge, từng bước kiểm tra trước khi merge (✅ / ❌ + lý do). Script trên VPS in lại
-# các dòng "MR_INFO ..." của log.
-# Telegram (tuỳ chọn): có secret TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID thì sau mỗi create / merge (và info khi payload
-# notify=true) workflow tự gửi 1 tin: kết quả, nhánh, link MR, bước merge ❌ (không liệt kê file). Gửi được thì in "TG_SENT=1"
-# (script trên VPS khi đó không gửi tin trùng). Không có secret thì bỏ qua.
-# Topic (nhóm "VPS" có Topics): TELEGRAM_THREAD_ID ghi thẳng "5" trong env bên dưới (topic GitHub, xem .share
-# secrets/env/telegram-group.env); TELEGRAM_CHAT_ID = id nhóm, TELEGRAM_BOT_TOKEN = bot gitlab-feed. Không để id topic
-# là secret: GitHub che mọi chữ "5" trong log (số MR !725 → !72***); secret TELEGRAM_THREAD_ID cũ xoá đi.
+#   merge : merge MR đang mở CHỈ khi target thuộc MERGE_TARGETS (dev, develop), không Draft, không conflict, đúng sha.
+#           Pipeline đang chạy → bật auto-merge.
+#   info  : CHỈ ĐỌC: nhánh khớp query, nhánh đã merge vào đâu, MR đang mở.
+# Repo có thể public (29/11): log + Job summary chỉ có "ok" / "lỗi". Payload đọc từ file event (không qua env:, GitHub
+# in env ra log); run-name chỉ có request_id. Chi tiết (link MR, bước merge, file, nhánh) ghi vào gh.result (Neon,
+# secret NEON_JIRA_WRITER_URL); VPS đọc bằng scripts/gh-result.py (role chỉ đọc).
+# Secret: GITLAB_TOKEN (GitLab PAT scope api), NEON_JIRA_WRITER_URL; tuỳ chọn TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID
+# (1 tin / run vào nhóm riêng). TELEGRAM_THREAD_ID ghi thẳng bên dưới (để secret thì GitHub che mọi chữ số đó trong log).
 name: GitLab merge request
-run-name: "${{ github.event.client_payload.action || 'create' }} ${{ github.event.client_payload.target_branch || github.event.client_payload.query }} ${{ github.event.client_payload.request_id }}"
+run-name: "gitlab-mr ${{ github.event.client_payload.request_id }}"   # chỉ request_id (chữ cuối): VPS tìm run theo nó
 
 on:
   repository_dispatch:
@@ -31,289 +24,26 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Create or merge the merge request
+      - uses: actions/checkout@v4
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version-file: ".python-version"
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: GitLab MR
         env:
-          # payload đi qua env, không chèn ${{ }} vào script (tránh chèn lệnh)
           GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
-          PAYLOAD: ${{ toJSON(github.event.client_payload) }}
+          NEON_JIRA_WRITER_URL: ${{ secrets.NEON_JIRA_WRITER_URL }}
           MERGE_TARGETS: dev,develop
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          # topic GitHub của nhóm VPS (secrets/env/telegram-group.env TELEGRAM_TOPIC_GITHUB), ghi thẳng: id topic không bí
-          # mật; để là secret thì GitHub che mọi chữ số 5 trong log (!725 → !72***). Đổi topic thì sửa ở đây.
           TELEGRAM_THREAD_ID: "5"
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import json, os, sys, time, urllib.parse, urllib.request, urllib.error
-
-          p = json.loads(os.environ["PAYLOAD"])
-          action = (p.get("action") or "create").strip()
-          for k in ("project",) if action == "info" else ("project", "source_branch", "target_branch"):
-              if not str(p.get(k) or "").strip():
-                  sys.exit(f"missing {k}")
-          src, dst = p.get("source_branch") or "", p.get("target_branch") or ""
-          api = "https://gitlab.com/api/v4/projects/" + urllib.parse.quote(p["project"], safe="")
-          head = {"PRIVATE-TOKEN": os.environ["GITLAB_TOKEN"], "Content-Type": "application/json"}
-          summary = []          # markdown of the Job summary, written at the end (also when the run stops early)
-          checks = []           # merge: (ok, check, detail), in the order they are made
-          facts = {}            # last MR described: iid, title, url, files [(kind, +, -, path)], commits
-          tg_lines = []         # info: extra lines of the Telegram message
-
-          def call(method, url, body=None):
-              req = urllib.request.Request(url, method=method, headers=head,
-                                           data=json.dumps(body).encode() if body is not None else None)
-              try:
-                  with urllib.request.urlopen(req, timeout=30) as r:
-                      return r.status, json.load(r)
-              except urllib.error.HTTPError as e:
-                  try:
-                      return e.code, json.loads(e.read() or b"{}")
-                  except ValueError:
-                      return e.code, {}
-
-          def esc(t):
-              return str(t).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
-          def notify(outcome):
-              """One Telegram message per run (HTML). Never fails the run; never prints the token."""
-              token, chat = os.environ.get("TELEGRAM_BOT_TOKEN", ""), os.environ.get("TELEGRAM_CHAT_ID", "")
-              if not token or not chat or (action == "info" and not p.get("notify")):
-                  return
-              name = p["project"].split("/")[-1]
-              lines = [f"{outcome}", f"📦 <b>{esc(name)}</b>"]
-              if src or dst:
-                  lines.append(f"🌿 <code>{esc(src)}</code> → <code>{esc(dst)}</code>")
-              if facts.get("iid"):
-                  lines.append(f'🔀 <a href="{esc(facts["url"])}">!{facts["iid"]}</a> {esc(facts.get("title", ""))}')
-              bad = [c for c in checks if not c[0]]
-              if bad:
-                  lines.append(f"❌ <b>{esc(bad[0][1])}</b>: {esc(bad[0][2])}")
-              # 28/11 (người dùng): không liệt kê file trong tin Telegram (danh sách file: Job summary + log MR_INFO)
-              lines += tg_lines
-              run = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{os.environ.get('GITHUB_REPOSITORY', '')}" \
-                    f"/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}"
-              lines += ["", f'⚙️ <a href="{esc(run)}">GitHub run</a>']
-              text = "\n".join(lines)[:4000]
-              fields = {"chat_id": chat, "text": text, "parse_mode": "HTML", "disable_web_page_preview": "true"}
-              if os.environ.get("TELEGRAM_THREAD_ID"):   # topic of a forum group
-                  fields["message_thread_id"] = os.environ["TELEGRAM_THREAD_ID"]
-              data = urllib.parse.urlencode(fields).encode()
-              try:
-                  with urllib.request.urlopen(f"https://api.telegram.org/bot{token}/sendMessage", data=data, timeout=15) as r:
-                      if json.load(r).get("ok"):
-                          print("TG_SENT=1")
-              except Exception as e:   # never print the URL: it holds the token
-                  print(f"telegram: gửi lỗi ({type(e).__name__})")
-
-          def write_summary(outcome=""):
-              """Job summary: the merge checks first (merge only), then the MR facts, commits and files.
-              Then the Telegram message (outcome = its first line)."""
-              path = os.environ.get("GITHUB_STEP_SUMMARY")
-              rows = []
-              if checks:
-                  rows = ["## Kiểm tra trước khi merge", "", "| | Bước | Chi tiết |", "|---|---|---|"]
-                  rows += [f"| {'✅' if ok else '❌'} | {name} | {detail} |" for ok, name, detail in checks] + [""]
-              if path and (rows or summary):
-                  with open(path, "a", encoding="utf-8") as fh:
-                      fh.write("\n".join(rows + summary) + "\n")
-              if outcome:
-                  notify(outcome)
-
-          def stop(msg):
-              """End the run as failed, with the reason in the log, the summary and the script's error line."""
-              summary.append(f"\n**❌ {msg}**")
-              label = {"create": "Không tạo được MR", "merge": "Không merge", "info": "Không đọc được"}.get(action, action)
-              write_summary(f"❌ <b>{label}</b>" + ("" if checks else f": {esc(msg[:300])}"))
-              sys.exit(msg)
-
-          def info(line):
-              print("MR_INFO " + line)
-
-          def open_mr():
-              q = urllib.parse.urlencode({"state": "opened", "source_branch": src, "target_branch": dst})
-              code, found = call("GET", api + "/merge_requests?" + q)
-              return found[0] if code == 200 and found else {}
-
-          def describe(mr):
-              """MR facts + changed files (+/− lines) into the log (MR_INFO …) and the Job summary."""
-              iid = mr["iid"]
-              _, full = call("GET", api + f"/merge_requests/{iid}")
-              mr = full or mr
-              for _ in range(5):   # a new MR is "preparing" for a few seconds: its commit list comes back empty
-                  _, commits = call("GET", api + f"/merge_requests/{iid}/commits?per_page=100")
-                  if commits:
-                      break
-                  time.sleep(2)
-              files, page = [], 1
-              while page and page <= 10:                 # /diffs pages: 100 files each, at most 1,000 files
-                  code, part = call("GET", api + f"/merge_requests/{iid}/diffs?per_page=100&page={page}")
-                  if code != 200 or not isinstance(part, list):
-                      break
-                  files += part
-                  page = page + 1 if len(part) == 100 else 0
-              commits = commits if isinstance(commits, list) else []
-              facts.update(iid=iid, title=mr.get("title", ""), url=mr.get("web_url", ""), commits=len(commits), files=[])
-              info(f"!{iid} {mr.get('title', '')}")
-              info(f"{src} → {dst} | state={mr.get('state')} draft={bool(mr.get('draft'))} "
-                   f"merge_status={mr.get('detailed_merge_status')} conflicts={bool(mr.get('has_conflicts'))} "
-                   f"commits={len(commits)} files={len(files)}")
-              summary.extend([f"## !{iid} {mr.get('title', '')}", "",
-                              f"[{mr.get('web_url')}]({mr.get('web_url')})", "",
-                              "| | |", "|---|---|",
-                              f"| Nhánh | `{src}` → `{dst}` |",
-                              f"| Trạng thái | {mr.get('state')}{' (Draft)' if mr.get('draft') else ''} |",
-                              f"| Merge status | `{mr.get('detailed_merge_status')}` |",
-                              f"| Conflict | {'có' if mr.get('has_conflicts') else 'không'} |",
-                              f"| Commit | {len(commits)} |", f"| File thay đổi | {len(files)} |", ""])
-              if commits:
-                  summary.append("### Commit")
-                  summary.extend(f"- `{c.get('short_id')}` {c.get('title', '')}" for c in reversed(commits))
-                  summary.append("")
-              if files:
-                  summary.extend(["### File thay đổi", "", "| File | Loại | + | − |", "|---|---|---:|---:|"])
-                  for f in files:
-                      lines = (f.get("diff") or "").splitlines()
-                      add = sum(1 for l in lines if l.startswith("+") and not l.startswith("+++"))
-                      rem = sum(1 for l in lines if l.startswith("-") and not l.startswith("---"))
-                      kind = ("mới" if f.get("new_file") else "xoá" if f.get("deleted_file")
-                              else "đổi tên" if f.get("renamed_file") else "sửa")
-                      name = f.get("new_path") or f.get("old_path")
-                      if f.get("renamed_file"):
-                          name = f"{f.get('old_path')} → {f.get('new_path')}"
-                      info(f"  {kind:7} +{add:<5} -{rem:<5} {name}")
-                      facts["files"].append((kind, add, rem, name))
-                      summary.append(f"| `{name}` | {kind} | {add} | {rem} |")
-                  summary.append("")
-              return mr
-
-          def done(mr, extra=""):
-              print(f"{src} → {dst}: !{mr['iid']} {mr['title']}{extra}")
-              print("MR_URL=" + mr["web_url"])
-
-          if action == "create":
-              title = str(p.get("title") or src)
-              if dst == "main" and not title.startswith("Draft:"):
-                  title = "Draft: " + title          # rule: an MR into main is always Draft
-              body = {"source_branch": src, "target_branch": dst, "title": title,
-                      "remove_source_branch": bool(p.get("remove_source_branch"))}
-              if str(p.get("assignee_id") or "").isdigit():
-                  body["assignee_id"] = int(p["assignee_id"])
-              code, mr = call("POST", api + "/merge_requests", body)
-              existed = code == 409
-              if existed:   # an open MR for this source → target already exists
-                  mr = open_mr()
-                  print("MR đã có sẵn")
-                  summary.append("_MR đã có sẵn: không tạo mới._\n")
-              if not mr.get("web_url"):
-                  stop(f"GitLab HTTP {code}: {mr.get('message') or mr}")
-              done(describe(mr))
-              write_summary("ℹ️ <b>MR đã có sẵn</b>" if existed else
-                            f"🆕 <b>Đã tạo MR</b>{' (Draft)' if title.startswith('Draft:') else ''}")
-
-          elif action == "merge":
-              # Merge logic, step by step. Each step is logged (✅ / ❌ + why); the first ❌ stops the run, nothing merged.
-              def check(ok, name, detail):
-                  checks.append((ok, name, detail))
-                  print(f"MR_INFO {'✅' if ok else '❌'} {name}: {detail}")
-                  if not ok:
-                      stop(f"merge refused: {name}: {detail}")
-
-              # 1. only the test branches (dev / develop): staging and main are merged by hand
-              allowed = [t.strip() for t in os.environ["MERGE_TARGETS"].split(",") if t.strip()]
-              check(dst in allowed, "Nhánh đích được phép",
-                    f"{dst} thuộc {allowed}" if dst in allowed else f"{dst} không thuộc {allowed} (staging / main merge tay)")
-              # 2. an open MR source → target exists
-              mr = open_mr()
-              check(bool(mr), "Có MR đang mở", f"!{mr['iid']}" if mr else f"không có MR mở {src} → {dst}")
-              mr = describe(mr)
-              # 3. not Draft: a Draft MR is not meant to be merged yet
-              draft = bool(mr.get("draft") or mr.get("work_in_progress"))
-              check(not draft, "Không phải Draft", "Draft" if draft else "MR thường")
-              # 4. no conflict with the target
-              check(not mr.get("has_conflicts"), "Không conflict",
-                    f"conflict với {dst}" if mr.get("has_conflicts") else f"merge sạch vào {dst}")
-              # 5. the MR is at the commit the script pushed: a push in between would merge code nobody tested
-              sha = str(p.get("sha") or "").strip()
-              same = not sha or str(mr.get("sha") or "").startswith(sha)
-              check(same, "Đúng commit đã push",
-                    "không gửi sha (bỏ qua)" if not sha else
-                    f"{sha[:8]}" if same else f"MR ở {str(mr.get('sha', ''))[:8]}, không phải {sha[:8]} (có push mới xen giữa)")
-              # 6. GitLab computes mergeability in the background right after a push: wait for it (≤ 60 s)
-              for _ in range(12):
-                  status = mr.get("detailed_merge_status") or ""
-                  if status not in ("checking", "unchecked", "preparing", "approvals_syncing"):
-                      break
-                  time.sleep(5)
-                  _, mr = call("GET", api + f"/merge_requests/{mr['iid']}")
-              # 7. mergeable → merge now; pipeline still running / must pass → auto-merge when it succeeds;
-              #    anything else (not approved, discussions open, blocked…) → refuse
-              body = {"sha": mr["sha"], "should_remove_source_branch": False}   # keep the source branch
-              if status in ("ci_still_running", "ci_must_pass"):
-                  body["auto_merge"] = True
-                  check(True, "Trạng thái merge", f"{status}: bật auto-merge (GitLab merge khi pipeline đạt)")
-              else:
-                  check(status == "mergeable", "Trạng thái merge",
-                        "mergeable" if status == "mergeable" else f"{status}: GitLab chưa cho merge")
-              code, out = call("PUT", api + f"/merge_requests/{mr['iid']}/merge", body)
-              check(code == 200, "GitLab merge", "OK" if code == 200 else f"HTTP {code}: {out.get('message') or out}")
-              state = "merged" if out.get("state") == "merged" else "auto_merge"
-              summary.append(f"\n**{'✅ Đã merge' if state == 'merged' else '⏳ Auto-merge: chờ pipeline'}**")
-              done(out, f" ({state})")
-              print("MERGE=" + state)
-              write_summary("✅ <b>Đã merge</b>" if state == "merged" else "⏳ <b>Auto-merge</b>: GitLab merge khi pipeline đạt")
-
-          elif action == "info":
-              # read only: GET requests, nothing is created, merged or changed
-              query = str(p.get("query") or "").strip()
-              q = query.lower()
-
-              def mr_row(m):
-                  return {"iid": m["iid"], "source": m["source_branch"], "target": m["target_branch"],
-                          "title": m.get("title", ""), "state": m.get("state"), "draft": bool(m.get("draft")),
-                          "merge_status": m.get("detailed_merge_status"), "conflicts": bool(m.get("has_conflicts")),
-                          "author": (m.get("author") or {}).get("username"), "updated": (m.get("updated_at") or "")[:16],
-                          "merged_at": (m.get("merged_at") or "")[:16], "url": m.get("web_url")}
-
-              _, opened = call("GET", api + "/merge_requests?state=opened&per_page=100&order_by=updated_at")
-              opened = [mr_row(m) for m in (opened if isinstance(opened, list) else [])
-                        if not q or q in m["source_branch"].lower() or q in (m.get("title") or "").lower()]
-              branches = []
-              if query:
-                  _, found = call("GET", api + "/repository/branches?per_page=100&search=" + urllib.parse.quote(query))
-                  for b in (found if isinstance(found, list) else [])[:30]:
-                      c = b.get("commit") or {}
-                      _, merged = call("GET", api + "/merge_requests?state=merged&per_page=50&source_branch="
-                                       + urllib.parse.quote(b["name"]))
-                      branches.append({"name": b["name"], "commit": c.get("short_id"), "date": (c.get("committed_date") or "")[:16],
-                                       "title": c.get("title", ""), "merged_into_default": bool(b.get("merged")),
-                                       "merged_mrs": [mr_row(m) for m in (merged if isinstance(merged, list) else [])],
-                                       "open_mrs": [m for m in opened if m["source"] == b["name"]]})
-              info(f"project {p['project']} | query '{query or '*'}' | {len(branches)} nhánh, {len(opened)} MR đang mở")
-              summary.extend([f"## {p['project']}: {query or 'mọi MR đang mở'}", ""])
-              if branches:
-                  summary.extend(["### Nhánh", "", "| Nhánh | Commit cuối | Đã merge (MR) | MR đang mở |", "|---|---|---|---|"])
-                  for b in branches:
-                      done_to = ", ".join(f"{m['target']} !{m['iid']} ({m['merged_at']})" for m in b["merged_mrs"]) or "—"
-                      open_to = ", ".join(f"{m['target']} !{m['iid']}{' Draft' if m['draft'] else ''}" for m in b["open_mrs"]) or "—"
-                      info(f"  nhánh {b['name']} @{b['commit']} {b['date']} | đã merge: {done_to} | đang mở: {open_to}")
-                      summary.append(f"| `{b['name']}` | `{b['commit']}` {b['date']} {b['title'][:60]} | {done_to} | {open_to} |")
-                  summary.append("")
-              summary.extend(["### MR đang mở", "", "| MR | Nhánh | Draft | Merge status | Conflict | Cập nhật |",
-                              "|---|---|---|---|---|---|"])
-              for m in opened:
-                  info(f"  MR !{m['iid']} {m['source']} → {m['target']} | draft={m['draft']} status={m['merge_status']} "
-                       f"conflicts={m['conflicts']} | {m['updated']} | {m['url']}")
-                  summary.append(f"| [!{m['iid']}]({m['url']}) | `{m['source']}` → `{m['target']}` | "
-                                 f"{'có' if m['draft'] else ''} | `{m['merge_status']}` | {'có' if m['conflicts'] else ''} | {m['updated']} |")
-              print("INFO_JSON=" + json.dumps({"query": query, "branches": branches, "open_mrs": opened}, ensure_ascii=False))
-              tg_lines += [f"🌿 <code>{esc(b['name'])}</code>: đã merge "
-                           f"{esc(', '.join(m['target'] + ' !' + str(m['iid']) for m in b['merged_mrs']) or '—')}"
-                           for b in branches[:10]]
-              tg_lines += [f'🔀 <a href="{esc(m["url"])}">!{m["iid"]}</a> {esc(m["source"])} → {esc(m["target"])}'
-                           f"{' Draft' if m['draft'] else ''} <code>{esc(m['merge_status'])}</code>" for m in opened[:15]]
-              write_summary(f"🔎 <b>{esc(query or 'MR đang mở')}</b>: {len(branches)} nhánh, {len(opened)} MR đang mở")
-
-          else:
-              stop(f"unknown action {action}")
-          PY
+        run: uv run --frozen main.py gitlab-mr
