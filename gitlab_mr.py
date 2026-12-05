@@ -1,13 +1,15 @@
 """Tạo / merge / xem MR GitLab. `uv run main.py gitlab-mr` (.github/workflows/gitlab-mr.yml, repository_dispatch gitlab_mr).
 
 Payload (client_payload, đọc từ file event GITHUB_EVENT_PATH, KHÔNG qua env: GitHub in env của bước ra log):
-  action        create | merge | info (mặc định create)
+  action        create | merge | close | info (mặc định create)
   project       đường dẫn project GitLab (group/repo)
   source_branch, target_branch   (create, merge)
   title, assignee_id, remove_source_branch   (create)
   sha           (merge) commit VPS đã push: MR ở commit khác → không merge
   asked         (merge) true = người dùng yêu cầu merge đúng lần này; false → chỉ merge khi công tắc auto_dev
                 (Neon gh.setting, bật / tắt từ VPS auto-dev.sh hoặc Telegram /autodev) đang "on"
+  iid           (close) số MR cần đóng; phải là MR đang mở đúng source_branch → target_branch
+  note          (close) lý do, ghi thành comment trên MR trước khi đóng (vd "conflict → thay bằng !5")
   query         (info) tên nhánh / chuỗi tìm; trống = mọi MR đang mở
   notify        (info) true = gửi Telegram
   request_id    VPS tìm kết quả theo id này
@@ -19,6 +21,8 @@ Telegram (tuỳ chọn, secret TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID): 1 tin / r
 
 Merge chỉ khi đích thuộc MERGE_TARGETS (env của workflow, dev,develop), (asked hoặc auto_dev = on), MR không Draft,
 không conflict, đúng sha.
+Close (05/12): chỉ đóng MR đang mở có đúng iid + nhánh nguồn + đích VPS gửi (tránh đóng nhầm); ghi comment lý do rồi
+state_event=close. Không xoá nhánh, không đụng MR khác; mở lại được trên GitLab (Reopen).
 """
 from __future__ import annotations
 
@@ -143,7 +147,7 @@ class Run:
         self.result["checks"].append({"ok": ok, "name": name, "detail": detail})
         self.info(f"{'✅' if ok else '❌'} {name}: {detail}")
         if not ok:
-            raise Stop(f"merge refused: {name}: {detail}")
+            raise Stop(f"{self.action} refused: {name}: {detail}")
 
     # ---------- actions ----------
     def create(self) -> str:
@@ -219,6 +223,37 @@ class Run:
         self.result["merge"] = state
         return "✅ <b>Đã merge</b>" if state == "merged" else "⏳ <b>Auto-merge</b>: GitLab merge khi pipeline đạt"
 
+    def close(self) -> str:
+        iid = str(self.p.get("iid") or "").strip().lstrip("!")
+        # 1. có số MR
+        self.check(iid.isdigit(), "Có số MR", f"!{iid}" if iid.isdigit() else "thiếu iid")
+        code, mr = self.call("GET", self.api + f"/merge_requests/{iid}")
+        # 2. MR tồn tại
+        self.check(code == 200 and bool(mr.get("iid")), "MR tồn tại", f"!{iid}" if code == 200 else f"HTTP {code}")
+        # 3. đúng nhánh nguồn → đích (VPS gửi): không đóng nhầm MR khác
+        same = mr.get("source_branch") == self.src and mr.get("target_branch") == self.dst
+        self.check(same, "Đúng nhánh", f"{self.src} → {self.dst}" if same else
+                   f"!{iid} là {mr.get('source_branch')} → {mr.get('target_branch')}, không phải {self.src} → {self.dst}")
+        mr = self.describe(mr)
+        # 4. đang mở (đã đóng / đã merge thì không làm gì)
+        state = mr.get("state")
+        self.check(state == "opened", "Đang mở", "opened" if state == "opened" else f"state={state}: không cần đóng")
+        # 5. comment lý do (lỗi comment không chặn việc đóng)
+        note = str(self.p.get("note") or "").strip()
+        if note:
+            c, _ = self.call("POST", self.api + f"/merge_requests/{iid}/notes", {"body": note[:2000]})
+            self.info(f"comment: {'OK' if c in (200, 201) else f'HTTP {c}'}")
+        # 6. đóng
+        code, out = self.call("PUT", self.api + f"/merge_requests/{iid}", {"state_event": "close"})
+        closed = code == 200 and out.get("state") == "closed"
+        self.check(closed, "GitLab close", "closed" if closed else f"HTTP {code}: {out.get('message') or out.get('state')}")
+        self.summary.append("\n**🚫 Đã đóng MR**" + (f": {note}" if note else ""))
+        self.done(out)
+        self.result["merge"] = "closed"
+        if note:
+            self.tg_lines.append(f"📝 {esc(note[:300])}")
+        return "🚫 <b>Đã đóng MR</b>"
+
     def info_action(self) -> str:
         """Chỉ đọc (GET): nhánh khớp query, MR đã merge của nhánh, MR đang mở."""
         query = str(self.p.get("query") or "").strip()
@@ -280,6 +315,18 @@ class Run:
                f"/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}")
         lines += ["", f'⚙️ <a href="{esc(run)}">GitHub run</a>']
         fields = {"chat_id": chat, "text": "\n".join(lines)[:4000], "parse_mode": "HTML", "disable_web_page_preview": "true"}
+        # 05/12: nút bấm to (link !iid nhỏ, khó bấm trên điện thoại): mở MR / MR đang mở (info) / GitHub run
+        buttons = []
+        if self.facts.get("url"):
+            buttons.append([{"text": f"🔀 Mở MR !{self.facts['iid']} trên GitLab", "url": self.facts["url"]}])
+        if self.action == "info":
+            buttons += [[{"text": f"🔀 !{m['iid']} → {m['target']}"[:60], "url": m["url"]}]
+                        for m in (self.result.get("info") or {}).get("open_mrs", [])[:8] if m.get("url")]
+        if not self.facts.get("url") and self.p.get("project"):
+            web = env.optional("GITLAB_WEB", "https://gitlab.com")
+            buttons.append([{"text": "🦊 MR đang mở trên GitLab", "url": f"{web}/{self.p['project']}/-/merge_requests"}])
+        buttons.append([{"text": "⚙️ GitHub run", "url": run}])
+        fields["reply_markup"] = json.dumps({"inline_keyboard": buttons})
         if env.optional("TELEGRAM_THREAD_ID"):
             fields["message_thread_id"] = env.optional("TELEGRAM_THREAD_ID")
         try:
@@ -292,7 +339,8 @@ class Run:
     # ---------- run ----------
     def execute(self) -> None:
         p = self.p
-        label = {"create": "Không tạo được MR", "merge": "Không merge", "info": "Không đọc được"}.get(self.action, self.action)
+        label = {"create": "Không tạo được MR", "merge": "Không merge", "close": "Không đóng MR",
+                 "info": "Không đọc được"}.get(self.action, self.action)
         try:
             need = ("project",) if self.action == "info" else ("project", "source_branch", "target_branch")
             for k in need:
@@ -300,7 +348,8 @@ class Run:
                     raise Stop(f"missing {k}")
             base = env.optional("GITLAB_API", "https://gitlab.com/api/v4")   # đổi chỉ khi chạy thử (GitLab giả)
             self.api = f"{base}/projects/" + urllib.parse.quote(p["project"], safe="")
-            run = {"create": self.create, "merge": self.merge, "info": self.info_action}.get(self.action)
+            run = {"create": self.create, "merge": self.merge, "close": self.close,
+                   "info": self.info_action}.get(self.action)
             if run is None:
                 raise Stop(f"unknown action {self.action}")
             outcome = run()
