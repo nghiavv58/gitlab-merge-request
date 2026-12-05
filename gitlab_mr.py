@@ -1,7 +1,8 @@
 """Tạo / merge / xem MR GitLab. `uv run main.py gitlab-mr` (.github/workflows/gitlab-mr.yml, repository_dispatch gitlab_mr).
 
 Payload (client_payload, đọc từ file event GITHUB_EVENT_PATH, KHÔNG qua env: GitHub in env của bước ra log):
-  action        create | merge | close | info (mặc định create)
+  action        create | merge | close | info | list (mặc định create)
+                list (05/12): CHỈ ĐỌC, mọi MR đang mở do chủ token tạo, ở mọi project (bảng MR trên Telegram)
   project       đường dẫn project GitLab (group/repo)
   source_branch, target_branch   (create, merge)
   title, assignee_id, remove_source_branch   (create)
@@ -254,6 +255,26 @@ class Run:
             self.tg_lines.append(f"📝 {esc(note[:300])}")
         return "🚫 <b>Đã đóng MR</b>"
 
+    def list_action(self) -> str:
+        """Chỉ đọc (GET): mọi MR đang mở do chủ GITLAB_TOKEN tạo, mọi project (scope=created_by_me)."""
+        rows, page = [], 1
+        while page and page <= 5:
+            code, part = self.call("GET", self.api + "/merge_requests?" + urllib.parse.urlencode(
+                {"scope": "created_by_me", "state": "opened", "per_page": 100, "page": page, "order_by": "updated_at"}))
+            if code != 200 or not isinstance(part, list):
+                raise Stop(f"GitLab HTTP {code}")
+            for m in part:
+                url = m.get("web_url") or ""
+                rows.append({"iid": m["iid"], "project": url.split("://", 1)[-1].split("/", 1)[-1].split("/-/")[0],
+                             "source": m["source_branch"], "target": m["target_branch"], "title": m.get("title", ""),
+                             "draft": bool(m.get("draft")), "merge_status": m.get("detailed_merge_status"),
+                             "conflicts": bool(m.get("has_conflicts")), "updated": (m.get("updated_at") or "")[:16],
+                             "url": url})
+            page = page + 1 if len(part) == 100 else 0
+        self.result["info"] = {"query": "created_by_me", "branches": [], "open_mrs": rows}
+        self.info(f"{len(rows)} MR đang mở")
+        return f"📋 {len(rows)} MR đang mở"
+
     def info_action(self) -> str:
         """Chỉ đọc (GET): nhánh khớp query, MR đã merge của nhánh, MR đang mở."""
         query = str(self.p.get("query") or "").strip()
@@ -300,7 +321,7 @@ class Run:
     def notify(self, outcome: str) -> None:
         """1 tin Telegram (HTML) / run. Không bao giờ làm run lỗi, không in token, không in nội dung ra log."""
         token, chat = env.optional("TELEGRAM_BOT_TOKEN"), env.optional("TELEGRAM_CHAT_ID")
-        if not token or not chat or (self.action == "info" and not self.p.get("notify")):
+        if not token or not chat or (self.action in ("info", "list") and not self.p.get("notify")):
             return
         lines = [outcome, f"📦 <b>{esc(str(self.p.get('project') or '').split('/')[-1])}</b>"]
         if self.src or self.dst:
@@ -340,16 +361,17 @@ class Run:
     def execute(self) -> None:
         p = self.p
         label = {"create": "Không tạo được MR", "merge": "Không merge", "close": "Không đóng MR",
-                 "info": "Không đọc được"}.get(self.action, self.action)
+                 "info": "Không đọc được", "list": "Không đọc được"}.get(self.action, self.action)
         try:
-            need = ("project",) if self.action == "info" else ("project", "source_branch", "target_branch")
+            need = (() if self.action == "list" else ("project",) if self.action == "info"
+                    else ("project", "source_branch", "target_branch"))
             for k in need:
                 if not str(p.get(k) or "").strip():
                     raise Stop(f"missing {k}")
             base = env.optional("GITLAB_API", "https://gitlab.com/api/v4")   # đổi chỉ khi chạy thử (GitLab giả)
-            self.api = f"{base}/projects/" + urllib.parse.quote(p["project"], safe="")
+            self.api = base if self.action == "list" else f"{base}/projects/" + urllib.parse.quote(p["project"], safe="")
             run = {"create": self.create, "merge": self.merge, "close": self.close,
-                   "info": self.info_action}.get(self.action)
+                   "info": self.info_action, "list": self.list_action}.get(self.action)
             if run is None:
                 raise Stop(f"unknown action {self.action}")
             outcome = run()
