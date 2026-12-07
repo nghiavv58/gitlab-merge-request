@@ -32,7 +32,7 @@ from psycopg2.extras import Json
 import env
 
 KEY_RE = re.compile(r"\b([A-Z][A-Z0-9]+-\d+)\b")   # định dạng key Jira (cấu trúc), lấy cả từ URL …/browse/KEY
-FIELDS = "summary,status,issuetype,priority,assignee,reporter,labels,created,updated,description,project"
+FIELDS = "summary,status,issuetype,priority,assignee,reporter,labels,created,updated,description,project,environment"
 
 
 def keys_from(text: str) -> list[str]:
@@ -91,6 +91,8 @@ def markdown(server: str, issue: dict, comments: list[dict]) -> str:
             f"**Link:** {server}/browse/{issue['key']}\n\n"
             f"**Tiêu đề:** {f.get('summary') or ''}\n\n"
             f"**Mô tả:**\n\n{f.get('description') or 'Không có mô tả'}\n")
+    if (f.get("environment") or "").strip():   # vài ticket (vd MRAG-2004) ghi mô tả ở trường Environment
+        text += f"\n**Environment:**\n\n{f['environment'].strip()}\n"
     if comments:
         lines = ["", f"**Comments ({len(comments)}):**", ""]
         for i, c in enumerate(comments, start=1):

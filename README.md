@@ -5,7 +5,7 @@ Repo GitHub chạy 2 workflow cho VPS. Nguồn: `.share/github/` (sửa ở đó
 | Workflow | Event (`repository_dispatch`) | Việc | Gọi từ VPS |
 |---|---|---|---|
 | `.github/workflows/jira-sync.yml` | `jira_sync` | Lấy issue Jira → ghi Postgres Neon (schema `jira`) | `uv run main.py jira-db --action sync --urls "…"` (`.share/tests/python`) |
-| `.github/workflows/gitlab-mr.yml` | `gitlab_mr` | Tạo / merge / xem MR GitLab | `.share/scripts/mr-create.sh`, `mr-merge.sh`, `mr-info.sh` |
+| `.github/workflows/gitlab-mr.yml` | `gitlab_mr` | Tạo / merge / đóng / xem MR GitLab | `.share/scripts/mr-create.sh`, `mr-merge.sh`, `mr-close.sh`, `mr-info.sh`, `mr-board.sh` |
 
 **Repo có thể public**: log Actions ai cũng xem được, nên `jira-sync` chỉ ghi số lượng ra log / Job summary; key, kết quả
 từng key và nội dung chỉ nằm trong DB (VPS đọc). Không ghi tên site Jira vào repo (để trong secret `JIRA_SERVER`).
@@ -61,7 +61,7 @@ uv sync && uv run main.py jira-sync
 | File | Việc |
 |---|---|
 | `main.py` | điểm vào: `uv run main.py jira-sync`, `uv run main.py gitlab-mr` |
-| `gitlab_mr.py` | GitLab API: create / merge (dev, develop) / info → ghi `gh.result` (theo `request_id`), Telegram 1 tin |
+| `gitlab_mr.py` | GitLab API: create / merge (dev, develop) / close (đúng iid + nhánh) / info / list (MR đang mở của tôi, bảng Telegram) → ghi `gh.result` (theo `request_id`), Telegram 1 tin |
 | `jira_sync.py` | Jira REST (`/rest/api/2/issue`, comment, `/rest/api/3/search/jql` khi có `JIRA_JQL`) → upsert `jira.issue`, ghi `jira.sync_run` (kết quả từng key, theo `request_id`) |
 | `env.py` | đọc biến (secret trên Actions, `.env` khi chạy máy) |
 | `logs.py`, `paths.py` | log loguru ra `logs/` (không commit) |
