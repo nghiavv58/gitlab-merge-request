@@ -44,6 +44,6 @@ jobs:
           NEON_JIRA_WRITER_URL: ${{ secrets.NEON_JIRA_WRITER_URL }}
           MERGE_TARGETS: dev,develop
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          TELEGRAM_THREAD_ID: "5"
+          TELEGRAM_CHAT_ID: "-1005715612385"
+          TELEGRAM_THREAD_ID: "7"
         run: uv run --frozen main.py gitlab-mr
