@@ -1,7 +1,7 @@
 # Workflow tạo / merge / xem MR GitLab: `uv run main.py gitlab-mr` (gitlab_mr.py). Nguồn: .share/github (README.md).
 # Gọi bởi .share/scripts/mr-create.sh (create), mr-merge.sh (merge), mr-info.sh (info): repository_dispatch gitlab_mr.
 #   create: tạo MR source → target (đã có MR mở thì trả MR đó). MR vào main luôn là Draft.
-#   merge : merge MR đang mở CHỈ khi target thuộc MERGE_TARGETS (dev, develop), không Draft, không conflict, đúng sha.
+#   merge : (TẮT 08/12, MERGE_TARGETS rỗng) merge MR đang mở CHỈ khi target thuộc MERGE_TARGETS (dev, develop), không Draft, không conflict, đúng sha.
 #           Pipeline đang chạy → bật auto-merge.
 #   info  : CHỈ ĐỌC: nhánh khớp query, nhánh đã merge vào đâu, MR đang mở.
 # Repo có thể public (29/11): log + Job summary chỉ có "ok" / "lỗi". Payload đọc từ file event (không qua env:, GitHub
@@ -42,7 +42,10 @@ jobs:
         env:
           GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
           NEON_JIRA_WRITER_URL: ${{ secrets.NEON_JIRA_WRITER_URL }}
-          MERGE_TARGETS: dev,develop
+          # 08/12: không merge MR vào dev / develop nữa → tắt action merge (rỗng = không đích nào được merge).
+          # Bật lại: bỏ dòng rỗng, mở comment dòng dưới. Lưu ý: bỏ hẳn biến thì gitlab_mr.py mặc định dev,develop.
+          # MERGE_TARGETS: dev,develop
+          MERGE_TARGETS: ""
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: "-1005715612385"
           TELEGRAM_THREAD_ID: "7"
