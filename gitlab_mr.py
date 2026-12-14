@@ -3,6 +3,7 @@
 Payload (client_payload, đọc từ file event GITHUB_EVENT_PATH, KHÔNG qua env: GitHub in env của bước ra log):
   action        create | merge | close | info | list (mặc định create)
                 list (05/12): CHỈ ĐỌC, mọi MR đang mở do chủ token tạo, ở mọi project (bảng MR trên Telegram)
+                + recent_mrs (14/12): MR đã merge / close trong `recent_days` ngày (mặc định 30), VPS đồng bộ mr-<TASK>.json
   project       đường dẫn project GitLab (group/repo)
   source_branch, target_branch   (create, merge)
   title, assignee_id, remove_source_branch   (create)
@@ -271,8 +272,28 @@ class Run:
                              "conflicts": bool(m.get("has_conflicts")), "updated": (m.get("updated_at") or "")[:16],
                              "url": url})
             page = page + 1 if len(part) == 100 else 0
-        self.result["info"] = {"query": "created_by_me", "branches": [], "open_mrs": rows}
-        self.info(f"{len(rows)} MR đang mở")
+        # 14/12: thêm MR đã merge / close trong `recent_days` ngày (mặc định 30) để VPS đồng bộ tài liệu MR của task
+        # (merge / close làm tay trên GitLab mà AI không biết).
+        days = int(self.p.get("recent_days") or 30)
+        since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days * 86400))
+        recent = []
+        for state in ("merged", "closed"):
+            page = 1
+            while page and page <= 3:
+                code, part = self.call("GET", self.api + "/merge_requests?" + urllib.parse.urlencode(
+                    {"scope": "created_by_me", "state": state, "updated_after": since, "per_page": 100, "page": page,
+                     "order_by": "updated_at"}))
+                if code != 200 or not isinstance(part, list):
+                    raise Stop(f"GitLab HTTP {code}")
+                for m in part:
+                    url = m.get("web_url") or ""
+                    recent.append({"iid": m["iid"], "project": url.split("://", 1)[-1].split("/", 1)[-1].split("/-/")[0],
+                                   "source": m["source_branch"], "target": m["target_branch"], "state": state,
+                                   "at": ((m.get("merged_at") if state == "merged" else m.get("closed_at"))
+                                          or m.get("updated_at") or "")[:16], "url": url})
+                page = page + 1 if len(part) == 100 else 0
+        self.result["info"] = {"query": "created_by_me", "branches": [], "open_mrs": rows, "recent_mrs": recent}
+        self.info(f"{len(rows)} MR đang mở, {len(recent)} MR merge / close trong {days} ngày")
         return f"📋 {len(rows)} MR đang mở"
 
     def info_action(self) -> str:
