@@ -353,7 +353,11 @@ class Run:
         try:
             with urllib.request.urlopen(f"https://api.telegram.org/bot{token}/sendMessage",
                                         data=urllib.parse.urlencode(fields).encode(), timeout=15) as r:
-                self.result["tg_sent"] = bool(json.load(r).get("ok"))
+                sent = json.load(r)
+            self.result["tg_sent"] = bool(sent.get("ok"))
+            # ID tin + nhóm: máy VPS xoá tin khi MR đã merge (bot không tự đọc lại được tin cũ)
+            msg = sent.get("result") or {}
+            self.result["tg_message_id"], self.result["tg_chat_id"] = msg.get("message_id"), (msg.get("chat") or {}).get("id")
         except Exception as e:  # noqa: BLE001 - không in URL (có token)
             logger.warning(f"telegram: gửi lỗi ({type(e).__name__})")
 
