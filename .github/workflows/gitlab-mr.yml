@@ -47,6 +47,6 @@ jobs:
           # MERGE_TARGETS: dev,develop
           MERGE_TARGETS: ""
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: "-1005715612385"
-          TELEGRAM_THREAD_ID: "7"
+          TELEGRAM_CHAT_ID: "-1005756922337"
+          TELEGRAM_THREAD_ID: "11873"
         run: uv run --frozen main.py gitlab-mr
