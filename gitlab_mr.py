@@ -346,7 +346,7 @@ class Run:
         if not self.facts.get("url") and self.p.get("project"):
             web = env.optional("GITLAB_WEB", "https://gitlab.com")
             buttons.append([{"text": "🦊 MR đang mở trên GitLab", "url": f"{web}/{self.p['project']}/-/merge_requests"}])
-        buttons.append([{"text": "⚙️ GitHub run", "url": run}])
+        buttons.append([{"text": "🐙 GitHub run", "url": run}])
         fields["reply_markup"] = json.dumps({"inline_keyboard": buttons})
         if env.optional("TELEGRAM_THREAD_ID"):
             fields["message_thread_id"] = env.optional("TELEGRAM_THREAD_ID")
