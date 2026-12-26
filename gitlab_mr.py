@@ -339,9 +339,9 @@ class Run:
         # 05/12: nút bấm to (link !iid nhỏ, khó bấm trên điện thoại): mở MR / MR đang mở (info) / GitHub run
         buttons = []
         if self.facts.get("url"):
-            buttons.append([{"text": f"🔀 Mở MR !{self.facts['iid']} trên GitLab", "url": self.facts["url"]}])
+            buttons.append([{"text": f"🦊 Mở MR !{self.facts['iid']} trên GitLab", "url": self.facts["url"]}])
         if self.action == "info":
-            buttons += [[{"text": f"🔀 !{m['iid']} → {m['target']}"[:60], "url": m["url"]}]
+            buttons += [[{"text": f"🦊 !{m['iid']} → {m['target']}"[:60], "url": m["url"]}]
                         for m in (self.result.get("info") or {}).get("open_mrs", [])[:8] if m.get("url")]
         if not self.facts.get("url") and self.p.get("project"):
             web = env.optional("GITLAB_WEB", "https://gitlab.com")
