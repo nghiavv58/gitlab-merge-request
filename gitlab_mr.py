@@ -326,27 +326,30 @@ class Run:
         lines = [outcome, f"📦 <b>{esc(str(self.p.get('project') or '').split('/')[-1])}</b>"]
         if self.src or self.dst:
             lines.append(f"🌿 <code>{esc(self.src)}</code> → <code>{esc(self.dst)}</code>")
-        if self.facts.get("iid"):
-            lines.append(f'🔀 <a href="{esc(self.facts["url"])}">!{self.facts["iid"]}</a> {esc(self.facts.get("title", ""))}')
+        # 29/12: bỏ dòng 🔀 link MR + dòng ⚙️ GitHub run trong nội dung tin (đã có nút 🦊 Mở MR / 🐙 GitHub run bên dưới)
         bad = [c for c in self.result["checks"] if not c["ok"]]
         if bad:
             lines.append(f"❌ <b>{esc(bad[0]['name'])}</b>: {esc(bad[0]['detail'])}")
         lines += self.tg_lines
         run = (f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{os.environ.get('GITHUB_REPOSITORY', '')}"
                f"/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}")
-        lines += ["", f'⚙️ <a href="{esc(run)}">GitHub run</a>']
         fields = {"chat_id": chat, "text": "\n".join(lines)[:4000], "parse_mode": "HTML", "disable_web_page_preview": "true"}
         # 05/12: nút bấm to (link !iid nhỏ, khó bấm trên điện thoại): mở MR / MR đang mở (info) / GitHub run
         buttons = []
         if self.facts.get("url"):
-            buttons.append([{"text": f"🦊 Mở MR !{self.facts['iid']} trên GitLab", "url": self.facts["url"]}])
+            buttons.append([{"text": f"🦊 MR !{self.facts['iid']}", "url": self.facts["url"]}])
         if self.action == "info":
             buttons += [[{"text": f"🦊 !{m['iid']} → {m['target']}"[:60], "url": m["url"]}]
                         for m in (self.result.get("info") or {}).get("open_mrs", [])[:8] if m.get("url")]
         if not self.facts.get("url") and self.p.get("project"):
             web = env.optional("GITLAB_WEB", "https://gitlab.com")
             buttons.append([{"text": "🦊 MR đang mở trên GitLab", "url": f"{web}/{self.p['project']}/-/merge_requests"}])
-        buttons.append([{"text": "🐙 GitHub run", "url": run}])
+        # 29/12: nút GitHub run cùng hàng với nút MR (1 hàng 2 nút), không tách hàng riêng
+        gh_btn = {"text": "🐙 GitHub run", "url": run}
+        if buttons and len(buttons[0]) == 1 and self.action != "info":
+            buttons[0].append(gh_btn)
+        else:
+            buttons.append([gh_btn])
         fields["reply_markup"] = json.dumps({"inline_keyboard": buttons})
         if env.optional("TELEGRAM_THREAD_ID"):
             fields["message_thread_id"] = env.optional("TELEGRAM_THREAD_ID")
