@@ -326,15 +326,13 @@ class Run:
         lines = [outcome, f"📦 <b>{esc(str(self.p.get('project') or '').split('/')[-1])}</b>"]
         if self.src or self.dst:
             lines.append(f"🌿 <code>{esc(self.src)}</code> → <code>{esc(self.dst)}</code>")
-        if self.facts.get("iid"):
-            lines.append(f'🔀 <a href="{esc(self.facts["url"])}">!{self.facts["iid"]}</a> {esc(self.facts.get("title", ""))}')
+        # 29/12: bỏ dòng 🔀 link MR + dòng ⚙️ GitHub run trong nội dung tin (đã có nút 🦊 Mở MR / 🐙 GitHub run bên dưới)
         bad = [c for c in self.result["checks"] if not c["ok"]]
         if bad:
             lines.append(f"❌ <b>{esc(bad[0]['name'])}</b>: {esc(bad[0]['detail'])}")
         lines += self.tg_lines
         run = (f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{os.environ.get('GITHUB_REPOSITORY', '')}"
                f"/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}")
-        lines += ["", f'⚙️ <a href="{esc(run)}">GitHub run</a>']
         fields = {"chat_id": chat, "text": "\n".join(lines)[:4000], "parse_mode": "HTML", "disable_web_page_preview": "true"}
         # 05/12: nút bấm to (link !iid nhỏ, khó bấm trên điện thoại): mở MR / MR đang mở (info) / GitHub run
         buttons = []
